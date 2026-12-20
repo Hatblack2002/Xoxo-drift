@@ -50,7 +50,8 @@ jobs:
           SDKMANAGER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -path '*/bin/sdkmanager' -type f | head -n 1)"
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-37"
+          "$SDKMANAGER" --list --channel=3
+          "$SDKMANAGER" --install "platforms;android-37" --channel=3
 
       - name: Build debug APK
         run: ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
