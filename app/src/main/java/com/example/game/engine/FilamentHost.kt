@@ -1,8 +1,10 @@
 package com.example.game.engine
 
+import android.content.Context
 import com.example.game.model.GameSettings
 import com.example.game.model.GraphicsQuality
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.IndirectLight
@@ -13,12 +15,15 @@ import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
 import com.google.android.filament.SwapChainFlags
 import com.google.android.filament.Texture
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.MaterialProvider
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import com.google.android.filament.utils.HDRLoader
+import com.google.android.filament.utils.IBLPrefilterContext
 import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
 import kotlin.math.cos
@@ -28,17 +33,21 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Nocturnal Need-for-Speed PBR Filament host:
- * - Real 9-band Spherical Harmonics extracted from Poly Haven's CC0 dresden_station_night 1K HDRI
- * - Glossy procedural night-city reflection cubemap (neon cyan/coral/amber street light bands)
- * - Bloom post-processing for emissive headlights, taillights, and track neon rails
- * - Dynamic resolution scaling & configurable PCF shadow map for mobile performance
+ * Physically based Google Filament 1.57.1 host with real photographic Poly Haven CC0 HDRI IBL:
+ * - Loads equirectangular 1K `.hdr` environments via HDRLoader and prefilters them on the GPU
+ *   with IBLPrefilterContext (EquirectangularToCubemap -> Skybox, SpecularFilter -> IndirectLight)
+ * - Exact 9-band Spherical Harmonics irradiance extracted from each photographic HDRI
+ * - ACES filmic ColorGrading tone mapping, subtle Bloom, SSAO, atmospheric IBL Fog, and SSR (High)
+ * - Graceful procedural cubemap fallback only if the `.hdr` fails to load on a device
  */
 class FilamentHost(
     private val transparentBackground: Boolean,
     private val skyColorRgba: FloatArray = floatArrayOf(0.025f, 0.042f, 0.075f, 1.0f),
     private val isShowroom: Boolean = transparentBackground,
-    private val fovDegrees: Double = if (transparentBackground) 36.0 else 62.0
+    private val fovDegrees: Double = if (transparentBackground) 36.0 else 62.0,
+    context: Context? = null,
+    private val hdriAssetPath: String? = null,
+    private val isSunsetHighway: Boolean = false
 ) {
     companion object {
         @Volatile
@@ -56,18 +65,33 @@ class FilamentHost(
         }
 
         /**
-         * Exact 9-band SH irradiance projected from Poly Haven CC0 dresden_station_night_1k.hdr.
+         * Exact 9-band SH irradiance extracted from Poly Haven CC0 industrial_sunset_02_puresky_1k.hdr.
          */
-        private val NIGHT_HDRI_SH_BANDS = floatArrayOf(
-            0.7684f, 0.6773f, 0.5300f,
-            0.1535f, 0.1525f, 0.1748f,
-            0.1615f, 0.1389f, 0.1224f,
-            0.0454f, 0.0352f, 0.0259f,
-            0.0644f, 0.0524f, 0.0489f,
-            0.1369f, 0.1205f, 0.1278f,
-            -0.1327f, -0.1249f, -0.1069f,
-            0.0379f, 0.0263f, 0.0096f,
-            -0.0241f, -0.0145f, -0.0102f
+        private val SUNSET_HIGHWAY_SH_BANDS = floatArrayOf(
+            1.8530f, 2.4327f, 3.3026f,
+            0.2452f, 0.4362f, 0.7133f,
+            -0.8100f, -0.5396f, -0.3031f,
+            0.5458f, 0.4439f, 0.3485f,
+            0.0376f, 0.0378f, 0.0346f,
+            -0.0677f, -0.0593f, -0.0438f,
+            0.2017f, 0.1585f, 0.1154f,
+            -0.2406f, -0.1751f, -0.1285f,
+            0.1747f, 0.1506f, 0.1100f
+        )
+
+        /**
+         * Exact 9-band SH irradiance extracted from Poly Haven CC0 autoshop_01_1k.hdr.
+         */
+        private val AUTOSHOP_GARAGE_SH_BANDS = floatArrayOf(
+            1.7156f, 1.8303f, 1.7255f,
+            0.4875f, 0.5577f, 0.6027f,
+            0.0151f, 0.0143f, 0.0169f,
+            -0.0344f, -0.0342f, -0.0214f,
+            -0.0384f, -0.0347f, -0.0335f,
+            -0.0483f, -0.0511f, -0.0486f,
+            -0.0428f, -0.0394f, -0.0350f,
+            0.0258f, 0.0236f, 0.0336f,
+            -0.0509f, -0.0455f, -0.0340f
         )
     }
 
@@ -84,9 +108,14 @@ class FilamentHost(
     private val sunLightEntity: Int
     private val rimLightEntity: Int
     private val fillLightEntity: Int
+    private var envCubemapTexture: Texture? = null
     private val reflectionCubemap: Texture
     private val indirectLight: IndirectLight
     private val skybox: Skybox?
+    private val colorGrading: ColorGrading
+
+    var usingRealHdri: Boolean = false
+        private set
 
     var swapChain: SwapChain? = null
         private set
@@ -100,53 +129,102 @@ class FilamentHost(
 
         cameraEntity = EntityManager.get().create()
         camera = engine.createCamera(cameraEntity)
+        camera.setExposure(16f, 1f / 125f, 100f)
 
         materialProvider = UbershaderProvider(engine)
         assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
         resourceLoader = ResourceLoader(engine)
 
-        // Build glossy midnight city reflection cubemap so clearcoat car paint & wet asphalt gleam!
-        reflectionCubemap = buildNightCityCubemap(engine, size = 64)
+        val shBands = if (isSunsetHighway) SUNSET_HIGHWAY_SH_BANDS else AUTOSHOP_GARAGE_SH_BANDS
+        val loadedHdri = if (context != null && !hdriAssetPath.isNullOrBlank()) {
+            loadAndPrefilterHdri(context, hdriAssetPath)
+        } else {
+            null
+        }
+
+        if (loadedHdri != null) {
+            envCubemapTexture = loadedHdri.first
+            reflectionCubemap = loadedHdri.second
+            usingRealHdri = true
+        } else {
+            envCubemapTexture = null
+            reflectionCubemap = buildFallbackCubemap(engine, size = 64)
+            usingRealHdri = false
+        }
+
+        val iblIntensity = when {
+            usingRealHdri && isSunsetHighway -> 22_000f
+            usingRealHdri && isShowroom -> 28_000f
+            isShowroom -> 42_000f
+            else -> 36_000f
+        }
         indirectLight = IndirectLight.Builder()
             .reflections(reflectionCubemap)
-            .irradiance(3, NIGHT_HDRI_SH_BANDS)
-            .intensity(if (isShowroom) 46_000f else 38_000f)
+            .irradiance(3, shBands)
+            .intensity(iblIntensity)
             .build(engine)
         scene.indirectLight = indirectLight
 
-        // Moonlight / cool overhead street key directional light
+        // Primary key directional light tuned to the real photographic environment
         sunLightEntity = EntityManager.get().create()
-        LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.76f, 0.86f, 1.0f)
-            .intensity(if (isShowroom) 68_000f else 56_000f)
-            .direction(-0.38f, -0.82f, -0.42f)
-            .castShadows(true)
-            .shadowOptions(
-                LightManager.ShadowOptions().apply {
-                    mapSize = 1024
-                    shadowCascades = 1
-                    shadowFar = 140f
-                }
-            )
-            .build(engine, sunLightEntity)
+        if (isSunsetHighway) {
+            // Warm golden-hour low sun casting long dramatic highway shadows
+            LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                .color(1.0f, 0.78f, 0.56f)
+                .intensity(72_000f)
+                .direction(-0.55f, -0.38f, -0.74f)
+                .castShadows(true)
+                .shadowOptions(
+                    LightManager.ShadowOptions().apply {
+                        mapSize = 1024
+                        shadowCascades = 1
+                        shadowFar = 160f
+                    }
+                )
+                .build(engine, sunLightEntity)
+        } else {
+            // Neutral-cool industrial overhead bay key light harmonizing with autoshop_01 HDRI
+            LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                .color(0.95f, 0.96f, 1.0f)
+                .intensity(52_000f)
+                .direction(-0.28f, -0.90f, -0.32f)
+                .castShadows(true)
+                .shadowOptions(
+                    LightManager.ShadowOptions().apply {
+                        mapSize = 1024
+                        shadowCascades = 1
+                        shadowFar = 28f
+                    }
+                )
+                .build(engine, sunLightEntity)
+        }
         scene.addEntity(sunLightEntity)
 
-        // Neon cyan rim accent light (sculpts supercar silhouette curves!)
+        // Rim sculpting light (cool dusk blue on sunset highway, crisp cyan-white in garage)
         rimLightEntity = EntityManager.get().create()
-        LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.05f, 0.85f, 1.0f)
-            .intensity(if (isShowroom) 52_000f else 28_000f)
-            .direction(0.72f, -0.28f, 0.62f)
-            .castShadows(false)
-            .build(engine, rimLightEntity)
+        if (isSunsetHighway) {
+            LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                .color(0.48f, 0.68f, 0.96f)
+                .intensity(24_000f)
+                .direction(0.66f, -0.34f, 0.68f)
+                .castShadows(false)
+                .build(engine, rimLightEntity)
+        } else {
+            LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                .color(0.56f, 0.80f, 1.0f)
+                .intensity(24_000f)
+                .direction(0.72f, -0.28f, 0.62f)
+                .castShadows(false)
+                .build(engine, rimLightEntity)
+        }
         scene.addEntity(rimLightEntity)
 
-        // Warm coral/amber garage or street bounce fill light
+        // Warm amber bounce fill harmonizing with the garage turntable ring / sunset asphalt glare
         fillLightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(1.0f, 0.34f, 0.38f)
-            .intensity(if (isShowroom) 36_000f else 18_000f)
-            .direction(-0.78f, -0.22f, 0.58f)
+            .color(1.0f, 0.60f, 0.22f)
+            .intensity(if (isShowroom) 26_000f else 18_000f)
+            .direction(-0.74f, -0.24f, 0.62f)
             .castShadows(false)
             .build(engine, fillLightEntity)
         scene.addEntity(fillLightEntity)
@@ -160,9 +238,18 @@ class FilamentHost(
                 clearColor = floatArrayOf(0f, 0f, 0f, 0f)
             }
         } else {
-            skybox = Skybox.Builder()
-                .color(skyColorRgba)
-                .build(engine)
+            val envCube = envCubemapTexture
+            skybox = if (envCube != null) {
+                Skybox.Builder()
+                    .environment(envCube)
+                    .intensity(if (isSunsetHighway) 36_000f else 26_000f)
+                    .showSun(true)
+                    .build(engine)
+            } else {
+                Skybox.Builder()
+                    .color(skyColorRgba)
+                    .build(engine)
+            }
             scene.skybox = skybox
             view.blendMode = View.BlendMode.OPAQUE
             renderer.clearOptions = Renderer.ClearOptions().apply {
@@ -171,16 +258,56 @@ class FilamentHost(
             }
         }
 
+        // Filmic ACES ColorGrading for realistic highlight roll-off on sunset sky & clearcoat paint
+        colorGrading = ColorGrading.Builder()
+            .toneMapper(ToneMapper.ACES())
+            .contrast(if (isSunsetHighway) 1.12f else 1.10f)
+            .vibrance(if (isSunsetHighway) 0.18f else 0.14f)
+            .saturation(if (isSunsetHighway) 1.06f else 1.04f)
+            .build(engine)
+        view.colorGrading = colorGrading
+
         view.scene = scene
         view.camera = camera
         view.isPostProcessingEnabled = true
         view.bloomOptions = View.BloomOptions().apply {
             enabled = true
-            strength = if (isShowroom) 0.16f else 0.24f
+            strength = if (isShowroom) 0.16f else 0.22f
             levels = 4
             resolution = 256
         }
         // Filament enables View frustum culling by default.
+    }
+
+    /**
+     * Loads a real equirectangular `.hdr` asset and prefilters it on the GPU into:
+     *   first  = environment cubemap for Skybox
+     *   second = GGX mip-chain specular cubemap for IndirectLight
+     */
+    private fun loadAndPrefilterHdri(context: Context, assetPath: String): Pair<Texture, Texture>? {
+        var hdrTex: Texture? = null
+        var prefilterCtx: IBLPrefilterContext? = null
+        var equirectToCube: IBLPrefilterContext.EquirectangularToCubemap? = null
+        var specularFilter: IBLPrefilterContext.SpecularFilter? = null
+        var skyCube: Texture? = null
+        return try {
+            val buf = FilamentCarRig.readAssetToDirectBuffer(context, assetPath) ?: return null
+            hdrTex = HDRLoader.createTexture(engine, buf) ?: return null
+            prefilterCtx = IBLPrefilterContext(engine)
+            equirectToCube = IBLPrefilterContext.EquirectangularToCubemap(prefilterCtx)
+            skyCube = equirectToCube.run(hdrTex)
+            specularFilter = IBLPrefilterContext.SpecularFilter(prefilterCtx)
+            val specCube = specularFilter.run(skyCube)
+            skyCube to specCube
+        } catch (_: Throwable) {
+            skyCube?.let { engine.destroyTexture(it) }
+            null
+        } finally {
+            specularFilter?.destroy()
+            equirectToCube?.destroy()
+            prefilterCtx?.destroy()
+            hdrTex?.let { engine.destroyTexture(it) }
+        }
     }
 
     fun applySettings(settings: GameSettings) {
@@ -196,6 +323,20 @@ class FilamentHost(
             GraphicsQuality.LOW -> {
                 view.antiAliasing = View.AntiAliasing.NONE
                 view.bloomOptions = View.BloomOptions().apply { enabled = false }
+                view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                    enabled = false
+                }
+                view.screenSpaceReflectionsOptions = View.ScreenSpaceReflectionsOptions().apply {
+                    enabled = false
+                }
+                view.fogOptions = View.FogOptions().apply {
+                    enabled = isSunsetHighway
+                    fogColorFromIbl = usingRealHdri
+                    distance = 62f
+                    density = 0.0055f
+                    maximumOpacity = 0.55f
+                    heightFalloff = 0.14f
+                }
                 view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
                     enabled = true
                     minScale = 0.65f
@@ -207,9 +348,28 @@ class FilamentHost(
                 view.antiAliasing = View.AntiAliasing.FXAA
                 view.bloomOptions = View.BloomOptions().apply {
                     enabled = true
-                    strength = if (isShowroom) 0.15f else 0.22f
+                    strength = if (isShowroom) 0.15f else 0.20f
                     levels = 4
                     resolution = 256
+                }
+                view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                    enabled = true
+                    quality = View.QualityLevel.LOW
+                    radius = 0.45f
+                    intensity = 1.25f
+                    bias = 0.005f
+                    resolution = 0.5f
+                }
+                view.screenSpaceReflectionsOptions = View.ScreenSpaceReflectionsOptions().apply {
+                    enabled = false
+                }
+                view.fogOptions = View.FogOptions().apply {
+                    enabled = isSunsetHighway
+                    fogColorFromIbl = usingRealHdri
+                    distance = 42f
+                    density = 0.0085f
+                    maximumOpacity = 0.72f
+                    heightFalloff = 0.14f
                 }
                 view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
                     enabled = true
@@ -222,9 +382,32 @@ class FilamentHost(
                 view.antiAliasing = View.AntiAliasing.FXAA
                 view.bloomOptions = View.BloomOptions().apply {
                     enabled = true
-                    strength = if (isShowroom) 0.20f else 0.30f
+                    strength = if (isShowroom) 0.18f else 0.24f
                     levels = 5
                     resolution = 384
+                }
+                view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                    enabled = true
+                    quality = View.QualityLevel.MEDIUM
+                    radius = 0.45f
+                    intensity = 1.35f
+                    bias = 0.005f
+                    resolution = 0.5f
+                }
+                view.screenSpaceReflectionsOptions = View.ScreenSpaceReflectionsOptions().apply {
+                    enabled = true
+                    thickness = 0.15f
+                    bias = 0.01f
+                    maxDistance = 12f
+                    stride = 2f
+                }
+                view.fogOptions = View.FogOptions().apply {
+                    enabled = isSunsetHighway
+                    fogColorFromIbl = usingRealHdri
+                    distance = 40f
+                    density = 0.009f
+                    maximumOpacity = 0.75f
+                    heightFalloff = 0.14f
                 }
                 view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
                     enabled = false
@@ -237,9 +420,9 @@ class FilamentHost(
     }
 
     /**
-     * Generates a sleek midnight neon studio/city cubemap texture for specular clearcoat reflections.
+     * Emergency fallback cubemap used ONLY if the real `.hdr` file cannot be loaded/prefiltered.
      */
-    private fun buildNightCityCubemap(engine: Engine, size: Int): Texture {
+    private fun buildFallbackCubemap(engine: Engine, size: Int): Texture {
         val tex = Texture.Builder()
             .width(size)
             .height(size)
@@ -256,36 +439,33 @@ class FilamentHost(
                     val u = (x + 0.5f) / size * 2f - 1f
                     val v = (y + 0.5f) / size * 2f - 1f
                     val (dx, dy, dz) = when (face) {
-                        0 -> Triple(1f, -v, -u)   // +X
-                        1 -> Triple(-1f, -v, u)   // -X
-                        2 -> Triple(u, 1f, v)     // +Y
-                        3 -> Triple(u, -1f, -v)   // -Y
-                        4 -> Triple(u, -v, 1f)    // +Z
-                        else -> Triple(-u, -v, -1f) // -Z
+                        0 -> Triple(1f, -v, -u)
+                        1 -> Triple(-1f, -v, u)
+                        2 -> Triple(u, 1f, v)
+                        3 -> Triple(u, -1f, -v)
+                        4 -> Triple(u, -v, 1f)
+                        else -> Triple(-u, -v, -1f)
                     }
                     val len = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
                     val nx = dx / len; val ny = dy / len; val nz = dz / len
 
-                    // Base midnight sky gradient
                     val up = max(0f, ny)
-                    var r = 0.04f + (1f - up) * 0.08f
-                    var g = 0.07f + (1f - up) * 0.11f
-                    var b = 0.14f + (1f - up) * 0.18f
+                    var r = 0.08f + (1f - up) * 0.18f
+                    var g = 0.09f + (1f - up) * 0.14f
+                    var b = 0.16f + (1f - up) * 0.18f
 
-                    // Overhead crisp white/cyan linear garage light strips (high specular highlight!)
                     val strip1 = exp(-((nx - 0.35f) * (nx - 0.35f)) * 45f) * max(0f, ny).pow(3f)
                     val strip2 = exp(-((nx + 0.35f) * (nx + 0.35f)) * 45f) * max(0f, ny).pow(3f)
                     r += (strip1 + strip2) * 1.4f
-                    g += (strip1 * 1.7f + strip2 * 1.45f)
-                    b += (strip1 * 2.0f + strip2 * 1.55f)
+                    g += (strip1 * 1.45f + strip2 * 1.35f)
+                    b += (strip1 * 1.55f + strip2 * 1.35f)
 
-                    // Horizon neon cyan & coral city light bands
-                    val horizon = exp(-(ny * ny) * 28f)
-                    val cyanSide = max(0f, sin(nx * 2.5f + nz * 1.8f))
-                    val coralSide = max(0f, cos(nx * 2.2f - nz * 2.1f))
-                    r += horizon * (0.12f + coralSide * 0.85f)
-                    g += horizon * (0.18f + cyanSide * 0.72f + coralSide * 0.22f)
-                    b += horizon * (0.28f + cyanSide * 0.95f + coralSide * 0.25f)
+                    val horizon = exp(-(ny * ny) * 24f)
+                    val warmSide = max(0f, cos(nx * 2.2f - nz * 2.1f))
+                    val coolSide = max(0f, sin(nx * 2.5f + nz * 1.8f))
+                    r += horizon * (0.18f + warmSide * 0.85f)
+                    g += horizon * (0.16f + warmSide * 0.35f + coolSide * 0.45f)
+                    b += horizon * (0.20f + coolSide * 0.72f)
 
                     buf.put((r.coerceIn(0f, 1f) * 255f).toInt().toByte())
                     buf.put((g.coerceIn(0f, 1f) * 255f).toInt().toByte())
@@ -348,6 +528,13 @@ class FilamentHost(
         skybox?.let { engine.destroySkybox(it) }
         engine.destroyIndirectLight(indirectLight)
         engine.destroyTexture(reflectionCubemap)
+        envCubemapTexture?.let {
+            if (it !== reflectionCubemap) {
+                engine.destroyTexture(it)
+            }
+            envCubemapTexture = null
+        }
+        engine.destroyColorGrading(colorGrading)
         engine.destroyCameraComponent(cameraEntity)
         EntityManager.get().destroy(cameraEntity)
 

@@ -73,7 +73,9 @@ data class CarSpec(
 }
 
 object CarCatalog {
-    const val SUPERCAR_GLB = "nfs/cars/supercar_nfs.glb"
+    const val SUPERCAR_GLB = "nfs/cars/supercar_nfs_lod0.glb"
+    const val SUPERCAR_LOD1_GLB = "nfs/cars/supercar_nfs_lod1.glb"
+    const val SUPERCAR_LOD2_GLB = "nfs/cars/supercar_nfs_lod2.glb"
 
     val REQUIRED_CAR_NODES = listOf(
         "BodyUnderside",

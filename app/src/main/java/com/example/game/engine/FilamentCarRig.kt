@@ -12,8 +12,8 @@ import com.google.android.filament.gltfio.ResourceLoader
 import java.nio.ByteBuffer
 
 /**
- * High-detail articulated PBR rig for supercar_nfs.glb (84K tris, clearcoat paint, glass, rims,
- * emissive lights, opening scissor doors & hood).
+ * High-detail articulated PBR rig for Draco-compressed supercar_nfs_lod0/lod1/lod2.glb
+ * (clearcoat paint, glass, rims, emissive lights, opening scissor doors & hood).
  *
  * Inside BodyUnderside (which has baked Z-up -> Y-up rotation r=[-0.7071,0,0,0.7071]):
  *   - Local +X = Left, Local -Y = Forward, Local +Z = Up
@@ -258,10 +258,12 @@ class FilamentCarRig(
             specs: List<CarSpec>,
             engine: Engine,
             assetLoader: AssetLoader,
-            resourceLoader: ResourceLoader
+            resourceLoader: ResourceLoader,
+            glbAssetPathOverride: String? = null
         ): Pair<FilamentAsset, List<FilamentCarRig>>? {
             if (specs.isEmpty()) return null
-            val buffer = readAssetToDirectBuffer(context, specs.first().glbAssetPath) ?: return null
+            val path = glbAssetPathOverride ?: specs.first().glbAssetPath
+            val buffer = readAssetToDirectBuffer(context, path) ?: return null
             val instances = Array<FilamentInstance?>(specs.size) { null }
             val asset = assetLoader.createInstancedAsset(buffer, instances) ?: return null
             resourceLoader.loadResources(asset)

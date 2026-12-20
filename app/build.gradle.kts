@@ -64,7 +64,7 @@ android {
     buildConfig = true
   }
   androidResources {
-    noCompress += listOf("glb", "gltf", "bin")
+    noCompress += listOf("glb", "gltf", "bin", "hdr")
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

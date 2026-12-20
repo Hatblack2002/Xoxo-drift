@@ -75,6 +75,9 @@ class AssetAndPhysicsTest {
     @Test
     fun catalogDefinesFiveValidCarsAndEscalatingUpgrades() {
         assertEquals(5, CarCatalog.cars.size)
+        assertEquals("nfs/cars/supercar_nfs_lod0.glb", CarCatalog.SUPERCAR_GLB)
+        assertEquals("nfs/cars/supercar_nfs_lod1.glb", CarCatalog.SUPERCAR_LOD1_GLB)
+        assertEquals("nfs/cars/supercar_nfs_lod2.glb", CarCatalog.SUPERCAR_LOD2_GLB)
         CarCatalog.cars.forEach { car ->
             assertTrue(car.glbAssetPath.endsWith(".glb"))
             assertTrue(car.modelScale > 0.5f)

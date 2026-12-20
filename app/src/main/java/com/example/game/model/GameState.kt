@@ -71,12 +71,12 @@ data class RaceHudState(
 )
 
 data class AssetManifestSummary(
-    val totalAssets: Int = 12,
-    val totalGlbModels: Int = 9,
+    val totalAssets: Int = 16,
+    val totalGlbModels: Int = 11,
     val totalAudioFiles: Int = 3,
-    val totalOriginalKb: Int = 42168,
-    val totalOptimizedKb: Int = 15135,
-    val savingsPercent: Float = 64.1f
+    val totalOriginalKb: Int = 44798,
+    val totalOptimizedKb: Int = 8321,
+    val savingsPercent: Float = 81.4f
 )
 
 data class GameUiState(

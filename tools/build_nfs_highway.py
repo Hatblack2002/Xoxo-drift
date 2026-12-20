@@ -14,23 +14,24 @@ def prep_jpg(src, dst, max_size=1024, quality=85):
     subprocess.check_call(["convert", src, "-resize", f"{max_size}x{max_size}>", "-quality", str(quality), dst])
     return dst
 
-# Compress Poly Haven CC0 1K PBR maps cleanly (high fidelity, crisp normals & roughness!)
+# Compress Poly Haven CC0 packed ARM/ORM maps cleanly (1024px hero surfaces, 512px far props per optimization rule #3)
 T = {
-    "asphalt_a": prep_jpg("tools/raw_nfs/textures/asphalt_albedo.jpg", f"{TEX_TMP}/asphalt_a.jpg", 1024, 86),
-    "asphalt_n": prep_jpg("tools/raw_nfs/textures/asphalt_normal.jpg", f"{TEX_TMP}/asphalt_n.jpg", 1024, 84),
-    "asphalt_arm": prep_jpg("tools/raw_nfs/textures/asphalt_arm.jpg", f"{TEX_TMP}/asphalt_arm.jpg", 512, 82),
-    "concrete_a": prep_jpg("tools/raw_nfs/textures/concrete_albedo.jpg", f"{TEX_TMP}/concrete_a.jpg", 1024, 84),
-    "concrete_n": prep_jpg("tools/raw_nfs/textures/concrete_normal.jpg", f"{TEX_TMP}/concrete_n.jpg", 512, 82),
-    "tunnel_a": prep_jpg("tools/raw_nfs/textures_hf/tunnel_concrete_albedo.jpg", f"{TEX_TMP}/tunnel_a.jpg", 1024, 84),
-    "tunnel_n": prep_jpg("tools/raw_nfs/textures_hf/tunnel_concrete_normal.jpg", f"{TEX_TMP}/tunnel_n.jpg", 512, 82),
-    "tunnel_arm": prep_jpg("tools/raw_nfs/textures_hf/tunnel_concrete_arm.jpg", f"{TEX_TMP}/tunnel_arm.jpg", 512, 80),
-    "metal_a": prep_jpg("tools/raw_nfs/textures_hf/bridge_metal_albedo.jpg", f"{TEX_TMP}/metal_a.jpg", 1024, 84),
-    "metal_n": prep_jpg("tools/raw_nfs/textures_hf/bridge_metal_normal.jpg", f"{TEX_TMP}/metal_n.jpg", 512, 82),
-    "metal_arm": prep_jpg("tools/raw_nfs/textures_hf/bridge_metal_arm.jpg", f"{TEX_TMP}/metal_arm.jpg", 512, 80),
-    "facade_a": prep_jpg("tools/raw_nfs/textures_hf/building_facade_albedo.jpg", f"{TEX_TMP}/facade_a.jpg", 1024, 84),
-    "facade_n": prep_jpg("tools/raw_nfs/textures_hf/building_facade_normal.jpg", f"{TEX_TMP}/facade_n.jpg", 512, 82),
-    "facade_arm": prep_jpg("tools/raw_nfs/textures_hf/building_facade_arm.jpg", f"{TEX_TMP}/facade_arm.jpg", 512, 80),
+    "asphalt_a": prep_jpg("tools/raw_nfs/textures/asphalt_albedo.jpg", f"{TEX_TMP}/asphalt_a.jpg", 1024, 82),
+    "asphalt_n": prep_jpg("tools/raw_nfs/textures/asphalt_normal.jpg", f"{TEX_TMP}/asphalt_n.jpg", 1024, 80),
+    "asphalt_arm": prep_jpg("tools/raw_nfs/textures/asphalt_arm.jpg", f"{TEX_TMP}/asphalt_arm.jpg", 512, 78),
+    "concrete_a": prep_jpg("tools/raw_nfs/textures/concrete_albedo.jpg", f"{TEX_TMP}/concrete_a.jpg", 512, 80),
+    "concrete_n": prep_jpg("tools/raw_nfs/textures/concrete_normal.jpg", f"{TEX_TMP}/concrete_n.jpg", 512, 78),
+    "tunnel_a": prep_jpg("tools/raw_nfs/textures_hf/tunnel_concrete_albedo.jpg", f"{TEX_TMP}/tunnel_a.jpg", 1024, 80),
+    "tunnel_n": prep_jpg("tools/raw_nfs/textures_hf/tunnel_concrete_normal.jpg", f"{TEX_TMP}/tunnel_n.jpg", 512, 78),
+    "tunnel_arm": prep_jpg("tools/raw_nfs/textures_hf/tunnel_concrete_arm.jpg", f"{TEX_TMP}/tunnel_arm.jpg", 512, 76),
+    "metal_a": prep_jpg("tools/raw_nfs/textures_hf/bridge_metal_albedo.jpg", f"{TEX_TMP}/metal_a.jpg", 512, 80),
+    "metal_n": prep_jpg("tools/raw_nfs/textures_hf/bridge_metal_normal.jpg", f"{TEX_TMP}/metal_n.jpg", 512, 76),
+    "metal_arm": prep_jpg("tools/raw_nfs/textures_hf/bridge_metal_arm.jpg", f"{TEX_TMP}/metal_arm.jpg", 512, 76),
+    "facade_a": prep_jpg("tools/raw_nfs/textures_hf/building_facade_albedo.jpg", f"{TEX_TMP}/facade_a.jpg", 512, 80),
+    "facade_n": prep_jpg("tools/raw_nfs/textures_hf/building_facade_normal.jpg", f"{TEX_TMP}/facade_n.jpg", 512, 76),
+    "facade_arm": prep_jpg("tools/raw_nfs/textures_hf/building_facade_arm.jpg", f"{TEX_TMP}/facade_arm.jpg", 512, 76),
 }
+GT_BIN = "/home/appuser/.npm/_npx/39bd747c6932aaf5/node_modules/.bin/gltf-transform"
 
 class MeshBuf:
     def __init__(self):
@@ -154,12 +155,24 @@ def write_glb(out_path, name, parts):
     jb = json.dumps(gltf, separators=(',', ':')).encode('utf-8')
     while len(jb) % 4 != 0: jb += b' '
     total = 12 + 8 + len(jb) + 8 + len(blob)
-    with open(out_path, 'wb') as f:
+    raw_path = f"{TEX_TMP}/{name}_raw.glb"
+    with open(raw_path, 'wb') as f:
         f.write(struct.pack('<III', 0x46546C67, 2, total))
         f.write(struct.pack('<II', len(jb), 0x4E4F534A)); f.write(jb)
         f.write(struct.pack('<II', len(blob), 0x004E4942)); f.write(blob)
+    # Apply real EXT_meshopt_compression + dedup + weld + prune via @gltf-transform/cli
+    subprocess.check_call([
+        GT_BIN, "optimize", raw_path, out_path,
+        "--texture-compress", "false",
+        "--compress", "draco",
+        "--simplify", "false",
+        "--join", "false",
+        "--flatten", "false",
+        "--palette", "false",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    opt_sz = os.path.getsize(out_path)
     tris = sum(len(mb.i)//3 for mb,_ in parts)
-    print(f"Built {out_path:52s} | {total/1024:7.1f} KB | {tris:6d} tris")
+    print(f"Built {out_path:52s} | {total/1024:6.1f}KB -> {opt_sz/1024:6.1f}KB (Draco) | {tris:6d} tris")
 
 # === Exact track centerline matching TrackDefinition.kt ===
 HALF_X, HALF_Z, R = 48.0, 36.0, 18.0
@@ -245,11 +258,11 @@ for ci in range(12):
         white_mb.add_box(ox, 0.012, 0.35, ROAD_HW*2/12 - 0.04, 0.02, 0.65)
 
 write_glb(f"{OUT_DIR}/highway_roadbed.glb", "highway_roadbed", [
-    (asph_mb, {"name": "wet_asphalt", "albedo": T["asphalt_a"], "normal": T["asphalt_n"], "arm": T["asphalt_arm"], "baseColor": (0.72, 0.75, 0.80, 1.0), "roughness": 0.28, "metallic": 0.06, "normalScale": 1.15}),
-    (curb_mb, {"name": "curb_concrete", "albedo": T["concrete_a"], "normal": T["concrete_n"], "baseColor": (0.68, 0.70, 0.74, 1.0), "roughness": 0.78}),
-    (white_mb, {"name": "lane_paint", "baseColor": (0.88, 0.90, 0.94, 1.0), "roughness": 0.45, "emissive": (0.35, 0.38, 0.42), "emissiveStrength": 1.0}),
-    (stud_cyan_mb, {"name": "stud_cyan", "baseColor": (0.0, 0.9, 1.0, 1.0), "roughness": 0.2, "emissive": (0.0, 0.95, 1.0), "emissiveStrength": 4.2}),
-    (stud_amber_mb, {"name": "stud_amber", "baseColor": (1.0, 0.55, 0.1, 1.0), "roughness": 0.2, "emissive": (1.0, 0.52, 0.08), "emissiveStrength": 4.2}),
+    (asph_mb, {"name": "wet_asphalt", "albedo": T["asphalt_a"], "normal": T["asphalt_n"], "arm": T["asphalt_arm"], "baseColor": (0.76, 0.78, 0.82, 1.0), "roughness": 0.19, "metallic": 0.08, "normalScale": 1.35}),
+    (curb_mb, {"name": "curb_concrete", "albedo": T["concrete_a"], "normal": T["concrete_n"], "baseColor": (0.72, 0.72, 0.74, 1.0), "roughness": 0.72}),
+    (white_mb, {"name": "lane_paint", "baseColor": (0.90, 0.90, 0.92, 1.0), "roughness": 0.40}),
+    (stud_cyan_mb, {"name": "stud_cyan", "baseColor": (1.0, 0.72, 0.15, 1.0), "roughness": 0.18, "emissive": (1.0, 0.62, 0.08), "emissiveStrength": 4.2}),
+    (stud_amber_mb, {"name": "stud_amber", "baseColor": (1.0, 0.48, 0.08, 1.0), "roughness": 0.18, "emissive": (1.0, 0.42, 0.06), "emissiveStrength": 4.0}),
 ])
 
 # 2. REAL 3D EXTRUDED CONCRETE JERSEY BARRIERS + STEEL W-BEAM GUARDRAILS & H-POSTS
@@ -484,11 +497,11 @@ for idx, (bx, bz, bw, bd, bh, byaw) in enumerate(towers):
         beacon_mb.add_box(bx, bh + 4.4, bz, 0.85, 0.85, 0.85)
 
 write_glb(f"{OUT_DIR}/highway_city_blocks.glb", "highway_city_blocks", [
-    (bldg_mb, {"name": "tower_facade", "albedo": T["facade_a"], "normal": T["facade_n"], "arm": T["facade_arm"], "baseColor": (0.48, 0.52, 0.58, 1.0), "roughness": 0.78}),
-    (bldg_trim_mb, {"name": "tower_steel_trim", "albedo": T["metal_a"], "normal": T["metal_n"], "arm": T["metal_arm"], "baseColor": (0.34, 0.37, 0.42, 1.0), "metallic": 0.80, "roughness": 0.45}),
-    (win_amber_mb, {"name": "window_amber", "baseColor": (1.0, 0.78, 0.45, 1.0), "roughness": 0.15, "emissive": (1.0, 0.72, 0.36), "emissiveStrength": 3.4}),
-    (win_cyan_mb, {"name": "window_cyan", "baseColor": (0.35, 0.88, 1.0, 1.0), "roughness": 0.15, "emissive": (0.28, 0.85, 1.0), "emissiveStrength": 3.4}),
-    (beacon_mb, {"name": "aviation_beacon", "baseColor": (1.0, 0.12, 0.22, 1.0), "roughness": 0.2, "emissive": (1.0, 0.10, 0.20), "emissiveStrength": 6.5}),
+    (bldg_mb, {"name": "tower_facade", "albedo": T["facade_a"], "normal": T["facade_n"], "arm": T["facade_arm"], "baseColor": (0.58, 0.60, 0.64, 1.0), "roughness": 0.62, "metallic": 0.12}),
+    (bldg_trim_mb, {"name": "tower_steel_trim", "albedo": T["metal_a"], "normal": T["metal_n"], "arm": T["metal_arm"], "baseColor": (0.38, 0.40, 0.44, 1.0), "metallic": 0.85, "roughness": 0.32}),
+    (win_amber_mb, {"name": "window_amber", "baseColor": (0.82, 0.66, 0.48, 1.0), "roughness": 0.14, "metallic": 0.72, "emissive": (1.0, 0.68, 0.32), "emissiveStrength": 2.2}),
+    (win_cyan_mb, {"name": "window_cyan", "baseColor": (0.32, 0.46, 0.62, 1.0), "roughness": 0.12, "metallic": 0.82, "emissive": (0.28, 0.55, 0.85), "emissiveStrength": 1.6}),
+    (beacon_mb, {"name": "aviation_beacon", "baseColor": (1.0, 0.14, 0.16, 1.0), "roughness": 0.2, "emissive": (1.0, 0.12, 0.14), "emissiveStrength": 5.5}),
 ])
 
 # 7. SOLID CONTINUOUS WET GROUND DECK
@@ -536,9 +549,9 @@ for k in range(ring_segs):
 gar_steel.add_cylinder(0.0, 0.0, 0.045, 0.0, 3.32, segs=48)
 
 write_glb(f"{OUT_DIR}/garage_bay_3d.glb", "garage_bay_3d", [
-    (gar_flr, {"name": "garage_wet_floor", "albedo": T["asphalt_a"], "normal": T["asphalt_n"], "arm": T["asphalt_arm"], "baseColor": (0.26, 0.28, 0.33, 1.0), "roughness": 0.18, "metallic": 0.16}),
-    (gar_wall, {"name": "garage_concrete_wall", "albedo": T["tunnel_a"], "normal": T["tunnel_n"], "arm": T["tunnel_arm"], "baseColor": (0.38, 0.40, 0.45, 1.0), "roughness": 0.80}),
-    (gar_steel, {"name": "garage_steel", "albedo": T["metal_a"], "normal": T["metal_n"], "arm": T["metal_arm"], "baseColor": (0.24, 0.27, 0.32, 1.0), "metallic": 0.88, "roughness": 0.34}),
-    (gar_warm, {"name": "garage_led_warm", "baseColor": (1.0, 0.97, 0.92, 1.0), "roughness": 0.1, "emissive": (1.0, 0.96, 0.90), "emissiveStrength": 6.2}),
-    (gar_amber, {"name": "garage_led_amber", "baseColor": (1.0, 0.62, 0.05, 1.0), "roughness": 0.1, "emissive": (1.0, 0.56, 0.04), "emissiveStrength": 6.8}),
+    (gar_flr, {"name": "garage_wet_floor", "albedo": T["asphalt_a"], "normal": T["asphalt_n"], "arm": T["asphalt_arm"], "baseColor": (0.22, 0.24, 0.28, 1.0), "roughness": 0.12, "metallic": 0.22, "normalScale": 0.85}),
+    (gar_wall, {"name": "garage_concrete_wall", "albedo": T["tunnel_a"], "normal": T["tunnel_n"], "arm": T["tunnel_arm"], "baseColor": (0.34, 0.36, 0.41, 1.0), "roughness": 0.76}),
+    (gar_steel, {"name": "garage_steel", "albedo": T["metal_a"], "normal": T["metal_n"], "arm": T["metal_arm"], "baseColor": (0.22, 0.25, 0.30, 1.0), "metallic": 0.90, "roughness": 0.28}),
+    (gar_warm, {"name": "garage_led_warm", "baseColor": (1.0, 0.97, 0.92, 1.0), "roughness": 0.1, "emissive": (1.0, 0.96, 0.90), "emissiveStrength": 6.5}),
+    (gar_amber, {"name": "garage_led_amber", "baseColor": (1.0, 0.62, 0.05, 1.0), "roughness": 0.1, "emissive": (1.0, 0.56, 0.04), "emissiveStrength": 7.0}),
 ])

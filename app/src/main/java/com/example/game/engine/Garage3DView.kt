@@ -33,7 +33,8 @@ import kotlin.math.sin
 
 /**
  * Real enclosed 3D PBR garage bay showroom (`nfs/highway/garage_bay_3d.glb`) housing the
- * articulated clearcoat `supercar_nfs.glb` with overhead warm/cyan Filament PointLights.
+ * articulated Draco-compressed clearcoat `supercar_nfs_lod0.glb` lit by Poly Haven CC0
+ * `autoshop_garage_1k.hdr` IBL + balanced overhead warm/cool Filament PointLights.
  * Orbit angle is clamped to [-112°, +112°] so the camera glides cleanly inside the bay without
  * ever clipping behind the rear concrete wall.
  */
@@ -103,7 +104,10 @@ fun Garage3DView(
                                     transparentBackground = false,
                                     skyColorRgba = floatArrayOf(0.02f, 0.03f, 0.055f, 1.0f),
                                     isShowroom = true,
-                                    fovDegrees = 42.0
+                                    fovDegrees = 42.0,
+                                    context = ctx,
+                                    hdriAssetPath = "nfs/hdri/autoshop_garage_1k.hdr",
+                                    isSunsetHighway = false
                                 )
                                 host.applySettings(currentSettings)
                                 holder.host = host
@@ -201,11 +205,11 @@ private class GarageSessionHolder {
                     garageAsset = asset
                 }
             }
-            // Overhead crisp white studio LEDs + warm amber turntable accent matching reference garage
-            addPointLight(h, -2.8f, 5.15f, 0.2f, 1.0f, 0.96f, 0.92f, 200_000f, 16f)
-            addPointLight(h, 2.8f, 5.15f, 0.2f, 1.0f, 0.96f, 0.92f, 200_000f, 16f)
-            addPointLight(h, 0.0f, 1.6f, -3.6f, 1.0f, 0.56f, 0.08f, 120_000f, 14f)
-            addPointLight(h, 0.0f, 4.9f, -2.5f, 0.85f, 0.92f, 1.0f, 140_000f, 16f)
+            // Balanced studio LEDs + warm amber turntable accent harmonizing with autoshop_01 HDRI
+            addPointLight(h, -2.8f, 5.15f, 0.2f, 1.0f, 0.96f, 0.92f, 120_000f, 16f)
+            addPointLight(h, 2.8f, 5.15f, 0.2f, 1.0f, 0.96f, 0.92f, 120_000f, 16f)
+            addPointLight(h, 0.0f, 1.45f, -3.4f, 1.0f, 0.56f, 0.08f, 95_000f, 14f)
+            addPointLight(h, 0.0f, 4.9f, -2.5f, 0.85f, 0.92f, 1.0f, 95_000f, 16f)
         }
         if (carRig == null) {
             carRig = FilamentCarRig.loadSingle(context, spec, h.engine, h.assetLoader, h.resourceLoader)?.also {

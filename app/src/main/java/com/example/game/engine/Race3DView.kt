@@ -38,7 +38,8 @@ import kotlin.math.sin
  *   + steel lattice start gantry, sculpted streetlamps, 16 solid urban towers, continuous ground.
  * - Real Filament PointLights inside both tunnels & under bridges/gantry for rhythmic clearcoat
  *   paint reflections as cars blast through.
- * - Moving player headlight SpotLight cone + shared GPU-instanced fleet of 3 supercar_nfs.glb cars.
+ * - Moving player headlight SpotLight cone + real LOD switching: hero player car from
+ *   `supercar_nfs_lod0.glb` and GPU-instanced AI rivals from `supercar_nfs_lod1.glb`.
  */
 @Composable
 fun Race3DView(
@@ -99,9 +100,12 @@ fun Race3DView(
                             try {
                                 val host = FilamentHost(
                                     transparentBackground = false,
-                                    skyColorRgba = floatArrayOf(0.018f, 0.032f, 0.068f, 1.0f),
+                                    skyColorRgba = floatArrayOf(0.08f, 0.06f, 0.11f, 1.0f),
                                     isShowroom = false,
-                                    fovDegrees = 60.0
+                                    fovDegrees = 60.0,
+                                    context = ctx,
+                                    hdriAssetPath = "nfs/hdri/sunset_highway_1k.hdr",
+                                    isSunsetHighway = true
                                 )
                                 host.applySettings(currentSettings)
                                 holder.host = host
@@ -178,7 +182,7 @@ private class RaceSessionHolder(
     private val soundManager: SoundManager
 ) {
     var host: FilamentHost? = null
-    private var fleetAsset: FilamentAsset? = null
+    private var rivalFleetAsset: FilamentAsset? = null
     private var playerRig: FilamentCarRig? = null
     private val rivalRigs = mutableListOf<FilamentCarRig>()
     private val trackAssets = mutableListOf<FilamentAsset>()
@@ -228,16 +232,26 @@ private class RaceSessionHolder(
             .build(h.engine, headlightEntity)
         h.scene.addEntity(headlightEntity)
 
-        // 4. Shared GPU-instanced fleet of 3 high-detail supercar_nfs.glb racers
-        val allSpecs = listOf(playerCar) + rivals
-        val fleet = FilamentCarRig.loadInstancedFleet(context, allSpecs, h.engine, h.assetLoader, h.resourceLoader)
-        if (fleet != null) {
-            fleetAsset = fleet.first
-            val rigs = fleet.second
-            playerRig = rigs.firstOrNull()?.also { it.attachTo(h.scene) }
-            rigs.drop(1).forEach { rig ->
-                rig.attachTo(h.scene)
-                rivalRigs.add(rig)
+        // 4. Real LOD switching: player hero car (LOD0, 1024px Draco) + instanced AI rivals (LOD1, 512px Draco)
+        playerRig = FilamentCarRig.loadSingle(
+            context, playerCar, h.engine, h.assetLoader, h.resourceLoader
+        )?.also { it.attachTo(h.scene) }
+
+        if (rivals.isNotEmpty()) {
+            val fleet = FilamentCarRig.loadInstancedFleet(
+                context = context,
+                specs = rivals,
+                engine = h.engine,
+                assetLoader = h.assetLoader,
+                resourceLoader = h.resourceLoader,
+                glbAssetPathOverride = CarCatalog.SUPERCAR_LOD1_GLB
+            )
+            if (fleet != null) {
+                rivalFleetAsset = fleet.first
+                fleet.second.forEach { rig ->
+                    rig.attachTo(h.scene)
+                    rivalRigs.add(rig)
+                }
             }
         }
 
@@ -344,9 +358,9 @@ private class RaceSessionHolder(
         playerRig = null
         rivalRigs.forEach { it.detachAndDestroy(h.scene, h.assetLoader) }
         rivalRigs.clear()
-        fleetAsset?.let {
+        rivalFleetAsset?.let {
             h.assetLoader.destroyAsset(it)
-            fleetAsset = null
+            rivalFleetAsset = null
         }
         trackAssets.forEach {
             h.scene.removeEntities(it.entities)
