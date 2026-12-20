@@ -51,7 +51,7 @@ jobs:
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --list --channel=3
-          "$SDKMANAGER" --install "platforms;android-37" --channel=3
+          "$SDKMANAGER" --install "platforms;android-37.0" --channel=3
 
       - name: Build debug APK
         run: ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
