@@ -1,0 +1,6 @@
+{
+  "name": "XOXO Drift",
+  "description": "Juego de carreras 3D modular de XOXO Studio con modelos PBR CC0, lobby/garaje 3D, economía de monedas y mejoras.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
